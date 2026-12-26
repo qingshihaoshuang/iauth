@@ -36,7 +36,10 @@ jobs:
           old = '[[WizAllowedKeys() containsObject:key]'
           new = '[WizAllowedKeys() containsObject:key]'
           if old in s:
-              p.write_text(s.replace(old, new))
+              s = s.replace(old, new)
+          if '#import <objc/message.h>' not in s:
+              s = s.replace('#import <objc/runtime.h>', '#import <objc/runtime.h>\n#import <objc/message.h>', 1)
+          p.write_text(s)
 
           bp = Path('build.sh')
           b = bp.read_text()
@@ -72,7 +75,7 @@ jobs:
           DEB="$(ls out/*.deb | head -n1)"
           gh release create "$TAG" "$DEB" \
             --title "convertWizard diagnostic build ${GITHUB_RUN_NUMBER}" \
-            --notes "Diagnostic build for the App Store Review/convertWizard failure. Logs: /var/jb/tmp/finance-wizard.log." \
+            --notes "Low-level AMS completion diagnostics for convertWizard. Logs: /var/jb/tmp/wizard-error.log." \
             --prerelease \
             --target "$GITHUB_SHA"
 
