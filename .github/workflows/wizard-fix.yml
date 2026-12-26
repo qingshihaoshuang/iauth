@@ -26,6 +26,18 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
 
+      - name: Apply temporary source syntax fix
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('src/finance_wizard_spy.mm')
+          s = p.read_text()
+          old = '[[WizAllowedKeys() containsObject:key]'
+          new = '[WizAllowedKeys() containsObject:key]'
+          if old in s:
+              p.write_text(s.replace(old, new))
+          PY
+
       - name: Build deb
         id: build
         shell: bash
