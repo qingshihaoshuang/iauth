@@ -77,6 +77,7 @@ xcrun -sdk iphoneos clang++ \
   -install_name /var/jb/usr/lib/TweakInject/AuthCompat.dylib \
   -framework Foundation -framework Security \
   "$DIR/src/auth_compat.mm" \
+  "$DIR/src/finance_wizard_spy.mm" \
   -o "$STAGE/var/jb/usr/lib/TweakInject/AuthCompat.dylib"
 codesign -f -s - "$STAGE/var/jb/usr/lib/TweakInject/AuthCompat.dylib"
 
@@ -131,7 +132,6 @@ with open(deb_path, "wb") as f:
         hdr = (
             f"{name:<16}"
             f"{now:<12d}"
-            f"{0:<6d}"
             f"{0:<6d}"
             f"{'100644':<8}"
             f"{len(data):<10d}"
