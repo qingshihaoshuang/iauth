@@ -40,15 +40,11 @@ jobs:
 
           bp = Path('build.sh')
           b = bp.read_text()
-          old_header = '''            f"{now:<12d}"
-            f"{0:<6d}"
-            f"{'100644':<8}"'''
-          new_header = '''            f"{now:<12d}"
-            f"{0:<6d}"
-            f"{0:<6d}"
-            f"{'100644':<8}"'''
-          if old_header in b and b.count('f"{0:<6d}"') == 1:
-              bp.write_text(b.replace(old_header, new_header))
+          mode_line = '''            f"{'100644':<8}"'''
+          gid_line = '''            f"{0:<6d}"\n'''
+          if b.count('f"{0:<6d}"') < 2 and mode_line in b:
+              b = b.replace(mode_line, gid_line + mode_line, 1)
+              bp.write_text(b)
           PY
 
       - name: Build deb
