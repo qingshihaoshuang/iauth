@@ -26,16 +26,29 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
 
-      - name: Apply temporary source syntax fix
+      - name: Apply temporary source/build fixes
         run: |
           python3 - <<'PY'
           from pathlib import Path
+
           p = Path('src/finance_wizard_spy.mm')
           s = p.read_text()
           old = '[[WizAllowedKeys() containsObject:key]'
           new = '[WizAllowedKeys() containsObject:key]'
           if old in s:
               p.write_text(s.replace(old, new))
+
+          bp = Path('build.sh')
+          b = bp.read_text()
+          old_header = '''            f"{now:<12d}"
+            f"{0:<6d}"
+            f"{'100644':<8}"'''
+          new_header = '''            f"{now:<12d}"
+            f"{0:<6d}"
+            f"{0:<6d}"
+            f"{'100644':<8}"'''
+          if old_header in b and b.count('f"{0:<6d}"') == 1:
+              bp.write_text(b.replace(old_header, new_header))
           PY
 
       - name: Build deb
