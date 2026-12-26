@@ -8,12 +8,23 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: wizard-convert-build
+  cancel-in-progress: true
+
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-26-intel
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Toolchain info
+        run: |
+          uname -m
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
 
       - name: Build deb
         run: ./build.sh
