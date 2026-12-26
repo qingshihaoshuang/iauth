@@ -27,9 +27,14 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-version
 
       - name: Build deb
-        run: ./build.sh
+        id: build
+        shell: bash
+        run: |
+          set -o pipefail
+          ./build.sh 2>&1 | tee build.log
 
       - name: Upload deb artifact
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: appleauth-wizard-convert
@@ -37,7 +42,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish diagnostic prerelease
-        if: github.event_name == 'push'
+        if: success()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -49,3 +54,18 @@ jobs:
             --notes "Diagnostic build for the App Store Review/convertWizard failure. Logs: /var/jb/tmp/finance-wizard.log." \
             --prerelease \
             --target "$GITHUB_SHA"
+
+      - name: Publish failure log
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          cp build.log "wizard-failure-${GITHUB_RUN_NUMBER}.log" 2>/dev/null
+          gh release create "wizard-fail-${GITHUB_RUN_ID}" \
+            "wizard-failure-${GITHUB_RUN_NUMBER}.log" \
+            --title "Wizard build failure ${GITHUB_RUN_NUMBER}" \
+            --notes "Automated compiler log for wizard-convert-fix." \
+            --prerelease \
+            --target "$GITHUB_SHA"
+          exit 0
