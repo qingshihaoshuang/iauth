@@ -163,7 +163,7 @@ static id WizSanitize(id object, NSString *key, NSUInteger depth) {
         if (safeURL) return safeURL;
     }
 
-    if ([key isKindOfClass:NSString.class] && [[WizAllowedKeys set] containsObject:key]) {
+    if ([key isKindOfClass:NSString.class] && [[WizAllowedKeys() containsObject:key]) {
         if ([object isKindOfClass:NSString.class]) {
             NSString *s = (NSString *)object;
             return s.length > 500 ? [s substringToIndex:500] : s;
@@ -346,8 +346,6 @@ static NSURLSession *wizHookConfig2(id self, SEL _cmd, NSURLSessionConfiguration
 }
 
 static void WizInstallSessionHooks(void) {
-    Class meta = object_getClass(NSURLSession.class);
-    (void)meta;
     Method m1 = class_getClassMethod(NSURLSession.class, @selector(sessionWithConfiguration:));
     if (m1) {
         wizOriginalConfig1 = (WizSessionConfig1)method_getImplementation(m1);
