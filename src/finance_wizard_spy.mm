@@ -1,22 +1,22 @@
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 
-static NSString *const kWizMarker = @"idroid.wizard.captured";
-
 static NSString *WizPath(void) {
     static NSString *path = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        NSString *jb = @"/var/jb/tmp/finance-wizard.log";
+        NSString *jb = @"/var/jb/tmp/wizard-error.log";
         NSFileManager *fm = NSFileManager.defaultManager;
-        if ([fm fileExistsAtPath:@"/var/jb/tmp"] || [fm createDirectoryAtPath:@"/var/jb/tmp" withIntermediateDirectories:YES attributes:nil error:nil]) {
+        BOOL dirOK = [fm fileExistsAtPath:@"/var/jb/tmp"] ||
+                     [fm createDirectoryAtPath:@"/var/jb/tmp" withIntermediateDirectories:YES attributes:nil error:nil];
+        if (dirOK) {
             if (![fm fileExistsAtPath:jb]) [fm createFileAtPath:jb contents:nil attributes:nil];
             if ([fm isWritableFileAtPath:jb]) {
                 path = jb;
                 return;
             }
         }
-        path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"finance-wizard.log"];
+        path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"wizard-error.log"];
     });
     return path;
 }
@@ -26,7 +26,7 @@ static void WizLog(NSString *format, ...) {
     va_start(args, format);
     NSString *message = [[NSString alloc] initWithFormat:format arguments:args];
     va_end(args);
-    NSLog(@"[wizard-fix] %@", message);
+    NSLog(@"[wizard-error] %@", message);
     @try {
         NSString *line = [NSString stringWithFormat:@"%@ %@\n", [NSDate date], message];
         NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
@@ -39,19 +39,21 @@ static void WizLog(NSString *format, ...) {
             [data writeToFile:WizPath() atomically:YES];
         }
     } @catch (NSException *e) {
-        NSLog(@"[wizard-fix] log failed: %@", e.name);
+        NSLog(@"[wizard-error] log failed: %@", e.name);
     }
 }
 
 static BOOL WizSensitiveKey(NSString *key) {
-    if (![key isKindOfClass:NSString.class]) return YES;
+    if (![key isKindOfClass:NSString.class] || key.length == 0) return YES;
     NSString *k = key.lowercaseString;
     static NSArray<NSString *> *words;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         words = @[@"password", @"token", @"cookie", @"authorization", @"secret", @"signature",
                   @"kbsync", @"card", @"credit", @"cvv", @"accountnumber", @"phone",
-                  @"email", @"appleid", @"mz_at", @"x-token"];
+                  @"email", @"appleid", @"mz_at", @"x-token", @"dsid", @"personid",
+                  @"guid", @"serial", @"postal", @"zip", @"address", @"firstname",
+                  @"lastname", @"fullname", @"street", @"city"];
     });
     for (NSString *w in words) {
         if ([k containsString:w]) return YES;
@@ -59,123 +61,8 @@ static BOOL WizSensitiveKey(NSString *key) {
     return NO;
 }
 
-static NSSet<NSString *> *WizAllowedKeys(void) {
-    static NSSet *keys;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        keys = [NSSet setWithArray:@[
-            @"failureType", @"status", @"errorNumber", @"errorMessageKey", @"customerMessage",
-            @"dialogId", @"messageCode", @"eventType", @"mtTopic", @"actionUrl", @"kind",
-            @"subtarget", @"target", @"url", @"AMSStatusCode", @"AMSServerErrorCode",
-            @"AMSDescription", @"AMSFailureReason", @"NSLocalizedDescription",
-            @"NSLocalizedFailureReason", @"domain", @"code", @"http", @"path", @"host",
-            @"queryNames", @"mimeType", @"bodyLength", @"title", @"formActions",
-            @"inputNames", @"options", @"defaultButton", @"okButtonString",
-            @"cancelButtonString", @"initialCheckboxValue", @"m-allowed"
-        ]];
-    });
-    return keys;
-}
-
-static NSString *WizQueryNames(NSURL *url) {
-    NSURLComponents *components = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
-    NSMutableArray<NSString *> *names = [NSMutableArray array];
-    for (NSURLQueryItem *item in components.queryItems) {
-        if (item.name.length) [names addObject:item.name];
-    }
-    return names.count ? [names componentsJoinedByString:@","] : @"none";
-}
-
-static NSString *WizSafeURL(id value) {
-    if (![value isKindOfClass:NSString.class]) return nil;
-    NSString *s = (NSString *)value;
-    NSURL *url = [NSURL URLWithString:s];
-    if (!url || !url.host) {
-        return [NSString stringWithFormat:@"<url-string len=%lu>", (unsigned long)s.length];
-    }
-    return [NSString stringWithFormat:@"%@://%@%@?names=%@",
-            url.scheme ?: @"https", url.host, url.path ?: @"/", WizQueryNames(url)];
-}
-
-static id WizSanitize(id object, NSString *key, NSUInteger depth);
-
-static NSString *WizErrorInfo(NSError *error, NSUInteger depth) {
-    if (!error || depth > 3) return @"<error-depth>";
-    NSMutableDictionary *info = [NSMutableDictionary dictionary];
-    info[@"domain"] = error.domain ?: @"nil";
-    info[@"code"] = @(error.code);
-    if (error.userInfo.count) {
-        info[@"userInfo"] = WizSanitize(error.userInfo, @"userInfo", depth + 1);
-    }
-    NSError *underlying = error.userInfo[NSUnderlyingErrorKey];
-    if ([underlying isKindOfClass:NSError.class]) {
-        info[@"underlying"] = WizErrorInfo(underlying, depth + 1);
-    }
-    NSError *multiple = error.userInfo[@"NSMultipleUnderlyingErrorsKey"];
-    if ([multiple isKindOfClass:NSArray.class]) {
-        NSMutableArray *arr = [NSMutableArray array];
-        for (id item in (NSArray *)multiple) {
-            if ([item isKindOfClass:NSError.class]) [arr addObject:WizErrorInfo(item, depth + 1)];
-        }
-        if (arr.count) info[@"multipleUnderlying"] = arr;
-    }
-    NSError *amsUnderlying = error.userInfo[@"AMSUnderlyingError"];
-    if ([amsUnderlying isKindOfClass:NSError.class]) {
-        info[@"amsUnderlying"] = WizErrorInfo(amsUnderlying, depth + 1);
-    }
-    return info.description;
-}
-
-static id WizSanitize(id object, NSString *key, NSUInteger depth) {
-    if (depth > 6) return @"<depth>";
-    if (!object || object == NSNull.null) return @"null";
-
-    if ([object isKindOfClass:NSError.class]) {
-        return WizErrorInfo((NSError *)object, depth + 1);
-    }
-    if ([object isKindOfClass:NSDictionary.class]) {
-        NSDictionary *dict = (NSDictionary *)object;
-        NSMutableDictionary *out = [NSMutableDictionary dictionaryWithCapacity:dict.count];
-        for (id k in dict) {
-            NSString *ks = [k isKindOfClass:NSString.class] ? k : [k description];
-            if (WizSensitiveKey(ks)) {
-                out[ks] = @"<redacted>";
-            } else {
-                out[ks] = WizSanitize(dict[k], ks, depth + 1);
-            }
-        }
-        return out;
-    }
-    if ([object isKindOfClass:NSArray.class]) {
-        NSArray *arr = (NSArray *)object;
-        NSMutableArray *out = [NSMutableArray arrayWithCapacity:MIN(arr.count, 40UL)];
-        NSUInteger count = 0;
-        for (id item in arr) {
-            if (count++ >= 40) { [out addObject:@"<truncated>"]; break; }
-            [out addObject:WizSanitize(item, key, depth + 1)];
-        }
-        return out;
-    }
-
-    NSString *lowerKey = key.lowercaseString;
-    if ([lowerKey containsString:@"url"]) {
-        NSString *safeURL = WizSafeURL(object);
-        if (safeURL) return safeURL;
-    }
-
-    if ([key isKindOfClass:NSString.class] && [[WizAllowedKeys() containsObject:key]) {
-        if ([object isKindOfClass:NSString.class]) {
-            NSString *s = (NSString *)object;
-            return s.length > 500 ? [s substringToIndex:500] : s;
-        }
-        if ([object isKindOfClass:NSNumber.class]) return object;
-        return [object description] ?: @"<value>";
-    }
-    return [NSString stringWithFormat:@"<%@>", [object class]];
-}
-
 static NSArray<NSString *> *WizRegexMatches(NSString *pattern, NSString *text, NSUInteger group) {
-    if (!text.length) return @[];
+    if (![text isKindOfClass:NSString.class] || text.length == 0) return @[];
     NSError *error = nil;
     NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:pattern
                                                                         options:NSRegularExpressionCaseInsensitive
@@ -184,12 +71,73 @@ static NSArray<NSString *> *WizRegexMatches(NSString *pattern, NSString *text, N
     NSMutableArray<NSString *> *results = [NSMutableArray array];
     [re enumerateMatchesInString:text options:0 range:NSMakeRange(0, text.length) usingBlock:^(NSTextCheckingResult *match, NSMatchingFlags flags, BOOL *stop) {
         if (match.numberOfRanges > group && NSMaxRange([match rangeAtIndex:group]) <= text.length) {
-            NSRange range = [match rangeAtIndex:group];
-            NSString *value = [text substringWithRange:range];
+            NSString *value = [text substringWithRange:[match rangeAtIndex:group]];
             if (value.length && results.count < 80) [results addObject:value];
         }
     }];
     return results;
+}
+
+static NSString *WizQueryNames(NSURL *url) {
+    if (![url isKindOfClass:NSURL.class]) return @"none";
+    NSURLComponents *components = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (NSURLQueryItem *item in components.queryItems) {
+        if (item.name.length) [names addObject:item.name];
+    }
+    return names.count ? [names componentsJoinedByString:@","] : @"none";
+}
+
+static NSString *WizSafeURLString(NSString *s) {
+    if (![s isKindOfClass:NSString.class]) return [NSString stringWithFormat:@"<%@>", [s class]];
+    NSURL *url = [NSURL URLWithString:s];
+    if (!url || !url.host) return [NSString stringWithFormat:@"<url-string len=%lu>", (unsigned long)s.length];
+    return [NSString stringWithFormat:@"%@://%@%@?names=%@",
+            url.scheme ?: @"https", url.host, url.path ?: @"/", WizQueryNames(url)];
+}
+
+static id WizSanitize(id object, NSString *key, NSUInteger depth);
+
+static NSString *WizErrorInfo(NSError *error, NSUInteger depth) {
+    if (![error isKindOfClass:NSError.class]) return @"nil";
+    if (depth > 4) return @"<error-depth>";
+
+    NSMutableDictionary *info = [NSMutableDictionary dictionary];
+    info[@"domain"] = error.domain ?: @"nil";
+    info[@"code"] = @(error.code);
+
+    if (error.userInfo.count) {
+        NSMutableDictionary *ui = [NSMutableDictionary dictionaryWithCapacity:error.userInfo.count];
+        [error.userInfo enumerateKeysAndObjectsUsingBlock:^(id rawKey, id value, BOOL *stop) {
+            NSString *ks = [rawKey isKindOfClass:NSString.class] ? rawKey : [rawKey description];
+            if (WizSensitiveKey(ks)) {
+                ui[ks] = @"<redacted>";
+            } else {
+                ui[ks] = WizSanitize(value, ks, depth + 1);
+            }
+        }];
+        info[@"userInfo"] = ui;
+    }
+
+    NSError *underlying = error.userInfo[NSUnderlyingErrorKey];
+    if ([underlying isKindOfClass:NSError.class]) info[@"underlying"] = WizErrorInfo(underlying, depth + 1);
+
+    NSArray *multiple = error.userInfo[@"NSMultipleUnderlyingErrorsKey"];
+    if ([multiple isKindOfClass:NSArray.class]) {
+        NSMutableArray *arr = [NSMutableArray array];
+        for (id item in multiple) {
+            if ([item isKindOfClass:NSError.class]) [arr addObject:WizErrorInfo(item, depth + 1)];
+        }
+        if (arr.count) info[@"multipleUnderlying"] = arr;
+    }
+
+    NSError *amsUnderlying = error.userInfo[@"AMSUnderlyingError"];
+    if ([amsUnderlying isKindOfClass:NSError.class]) info[@"amsUnderlying"] = WizErrorInfo(amsUnderlying, depth + 1);
+
+    NSError *jsonError = nil;
+    NSData *json = [NSJSONSerialization dataWithJSONObject:info options:NSJSONWritingPrettyPrinted error:&jsonError];
+    if (json) return [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    return info.description;
 }
 
 static NSString *WizHTMLSummary(NSData *data) {
@@ -209,164 +157,193 @@ static NSString *WizHTMLSummary(NSData *data) {
     return json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : summary.description;
 }
 
-static void WizLogTransaction(NSURLRequest *request, NSHTTPURLResponse *response, NSData *data, NSError *error) {
-    @try {
-        NSMutableString *log = [NSMutableString string];
-        NSURL *url = request.URL;
-        [log appendFormat:@"\n=== convertWizard %@ %@%@ ===\n",
-         request.HTTPMethod ?: @"?", url.host ?: @"?", url.path ?: @"/"];
-        [log appendFormat:@"queryNames=%@\n", WizQueryNames(url)];
-        [log appendFormat:@"response http=%ld mime=%@ len=%lu\n",
-         (long)response.statusCode, response.MIMEType ?: @"none", (unsigned long)data.length];
+static id WizSanitize(id object, NSString *key, NSUInteger depth) {
+    if (depth > 7) return @"<depth>";
+    if (!object || object == NSNull.null) return @"null";
 
-        if (error) {
-            [log appendFormat:@"error=%@\n", WizErrorInfo(error, 0)];
+    if ([object isKindOfClass:NSError.class]) return WizErrorInfo(object, depth + 1);
+    if ([object isKindOfClass:NSURL.class]) return WizSafeURLString(((NSURL *)object).absoluteString);
+
+    if ([object isKindOfClass:NSDictionary.class]) {
+        NSDictionary *dict = (NSDictionary *)object;
+        NSMutableDictionary *out = [NSMutableDictionary dictionaryWithCapacity:MIN(dict.count, 80UL)];
+        NSUInteger count = 0;
+        for (id rawKey in dict) {
+            if (count++ >= 80) { out[@"<truncated-keys>"] = @(dict.count - 80); break; }
+            NSString *ks = [rawKey isKindOfClass:NSString.class] ? rawKey : [rawKey description];
+            if (WizSensitiveKey(ks)) out[ks] = @"<redacted>";
+            else out[ks] = WizSanitize(dict[rawKey], ks, depth + 1);
         }
-        if (data.length) {
-            id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-            if (!parsed) {
-                parsed = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:nil];
-            }
-            if (parsed) {
-                id sanitized = WizSanitize(parsed, nil, 0);
-                NSError *jsonError = nil;
-                NSData *pretty = [NSJSONSerialization dataWithJSONObject:sanitized
-                                                                   options:NSJSONWritingPrettyPrinted
-                                                                     error:&jsonError];
-                if (pretty) {
-                    [log appendString:[[NSString alloc] initWithData:pretty encoding:NSUTF8StringEncoding]];
-                } else {
-                    [log appendString:[sanitized description]];
-                }
-            } else {
-                [log appendFormat:@"htmlSummary=%@\n", WizHTMLSummary(data)];
-            }
-        }
-        WizLog(@"%@", log);
-    } @catch (NSException *e) {
-        WizLog(@"transaction logging exception: %@", e.name);
+        return out;
     }
+
+    if ([object isKindOfClass:NSArray.class]) {
+        NSArray *arr = (NSArray *)object;
+        NSMutableArray *out = [NSMutableArray arrayWithCapacity:MIN(arr.count, 40UL)];
+        NSUInteger count = 0;
+        for (id item in arr) {
+            if (count++ >= 40) { [out addObject:@"<truncated>"]; break; }
+            [out addObject:WizSanitize(item, key, depth + 1)];
+        }
+        return out;
+    }
+
+    if ([object isKindOfClass:NSData.class]) {
+        NSData *data = (NSData *)object;
+        if (data.length == 0) return @"<empty-data>";
+        if (data.length > 524288) return [NSString stringWithFormat:@"<data len=%lu>", (unsigned long)data.length];
+        id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if (!parsed) parsed = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:nil];
+        if (parsed) return WizSanitize(parsed, key, depth + 1);
+        return WizHTMLSummary(data);
+    }
+
+    if ([object isKindOfClass:NSNumber.class]) return object;
+
+    NSString *lowerKey = key.lowercaseString ?: @"";
+    if ([lowerKey containsString:@"url"]) return WizSafeURLString([object description]);
+
+    static NSSet<NSString *> *allowed;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        allowed = [NSSet setWithArray:@[
+            @"failureType", @"status", @"errorNumber", @"errorMessageKey", @"customerMessage",
+            @"dialogId", @"messageCode", @"eventType", @"mtTopic", @"actionUrl", @"kind",
+            @"subtarget", @"target", @"url", @"AMSStatusCode", @"AMSServerErrorCode",
+            @"AMSHTTPStatusCode", @"AMSServerErrorDomain", @"AMSDescription",
+            @"AMSFailureReason", @"NSLocalizedDescription", @"NSLocalizedFailureReason",
+            @"domain", @"code", @"http", @"path", @"host", @"queryNames", @"mimeType",
+            @"bodyLength", @"title", @"formActions", @"inputNames", @"options",
+            @"defaultButton", @"okButtonString", @"cancelButtonString",
+            @"initialCheckboxValue", @"m-allowed", @"AMSServerPayload", @"response",
+            @"dialog", @"metrics", @"action", @"userInfo"
+        ]];
+    });
+
+    BOOL messageLike = [lowerKey containsString:@"message"] ||
+                       [lowerKey containsString:@"reason"] ||
+                       [lowerKey containsString:@"description"] ||
+                       [lowerKey containsString:@"title"] ||
+                       [lowerKey containsString:@"action"] ||
+                       [lowerKey containsString:@"target"] ||
+                       [lowerKey containsString:@"subtarget"];
+    if (([key isKindOfClass:NSString.class] && [allowed containsObject:key]) || messageLike) {
+        NSString *s = [object description] ?: @"<value>";
+        return s.length > 800 ? [s substringToIndex:800] : s;
+    }
+    return [NSString stringWithFormat:@"<%@>", [object class]];
 }
 
-@interface WizURLProtocol : NSURLProtocol <NSURLSessionDataDelegate>
-@property (nonatomic, strong) NSURLSession *wizSession;
-@property (nonatomic, strong) NSURLSessionDataTask *wizTask;
-@property (nonatomic, strong) NSMutableData *wizData;
-@property (nonatomic, strong) NSHTTPURLResponse *wizResponse;
-@end
+static NSString *WizDataSummary(NSData *data) {
+    if (![data isKindOfClass:NSData.class]) return @"<not-data>";
+    if (data.length == 0) return @"len=0";
+    if (data.length > 524288) return [NSString stringWithFormat:@"len=%lu truncated=1", (unsigned long)data.length];
 
-@implementation WizURLProtocol
-
-+ (BOOL)canInitWithRequest:(NSURLRequest *)request {
-    if ([NSURLProtocol propertyForKey:kWizMarker inRequest:request]) return NO;
-    NSURL *url = request.URL;
-    if (!url || !url.host || !url.path) return NO;
-    if (![[url.host lowercaseString] containsString:@"buy.itunes.apple.com"]) return NO;
-    return [url.path containsString:@"convertWizard"];
+    id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (!parsed) parsed = [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:nil];
+    id summary = parsed ? WizSanitize(parsed, @"body", 0) : WizHTMLSummary(data);
+    NSError *jsonError = nil;
+    NSData *json = [NSJSONSerialization dataWithJSONObject:summary options:NSJSONWritingPrettyPrinted error:&jsonError];
+    if (json) return [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    return [summary description];
 }
 
-+ (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)request {
-    return request;
-}
+static NSString *WizResultSummary(id result) {
+    if (!result) return @"nil";
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
 
-- (void)startLoading {
-    NSMutableURLRequest *copy = [self.request mutableCopy];
-    copy.HTTPShouldHandleCookies = NO;
-    [NSURLProtocol setProperty:@YES forKey:kWizMarker inRequest:copy];
-
-    self.wizData = [NSMutableData data];
-    NSURLSessionConfiguration *config = [NSURLSessionConfiguration ephemeralSessionConfiguration];
-    config.protocolClasses = @[];
-    self.wizSession = [NSURLSession sessionWithConfiguration:config delegate:self delegateQueue:nil];
-    self.wizTask = [self.wizSession dataTaskWithRequest:copy];
-    WizLog(@"start %@ queryNames=%@", copy.HTTPMethod, WizQueryNames(copy.URL));
-    [self.wizTask resume];
-}
-
-- (void)stopLoading {
-    [self.wizTask cancel];
-    [self.wizSession invalidateAndCancel];
-}
-
-- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)dataTask
- didReceiveResponse:(NSURLResponse *)response
- completionHandler:(void (^)(NSURLSessionResponseDisposition))completionHandler {
-    if ([response isKindOfClass:NSHTTPURLResponse.class]) self.wizResponse = (NSHTTPURLResponse *)response;
-    [self.client URLProtocol:self didReceiveResponse:response cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-    completionHandler(NSURLSessionResponseAllow);
-}
-
-- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)dataTask didReceiveData:(NSData *)data {
-    if (data.length && self.wizData.length < 524288) [self.wizData appendData:data];
-    [self.client URLProtocol:self didLoadData:data];
-}
-
-- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
- willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
- completionHandler:(void (^)(NSURLRequest * _Nullable))completionHandler {
-    WizLog(@"redirect http=%ld locationPath=%@ queryNames=%@",
-           (long)response.statusCode, request.URL.path ?: @"?", WizQueryNames(request.URL));
-    [self.client URLProtocol:self wasRedirectedToRequest:request redirectResponse:response];
-    completionHandler(nil);
-}
-
-- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
-    WizLogTransaction(self.request, self.wizResponse, self.wizData, error);
-    if (error) {
-        [self.client URLProtocol:self didFailWithError:error];
+    id response = [result respondsToSelector:@selector(response)] ? ((id (*)(id, SEL))objc_msgSend)(result, @selector(response)) : nil;
+    if ([response isKindOfClass:NSHTTPURLResponse.class]) {
+        NSHTTPURLResponse *hr = (NSHTTPURLResponse *)response;
+        [parts addObject:[NSString stringWithFormat:@"http=%ld mime=%@ url=%@ headerNames=[%@]",
+                         (long)hr.statusCode, hr.MIMEType ?: @"none",
+                         WizSafeURLString(hr.URL.absoluteString),
+                         [hr.allHeaderFields.allKeys componentsJoinedByString:@","] ?: @"none"]];
     } else {
-        [self.client URLProtocolDidFinishLoading:self];
+        [parts addObject:[NSString stringWithFormat:@"responseClass=%@", [response class]]];
     }
-}
 
-@end
-
-static void WizInjectConfiguration(NSURLSessionConfiguration *config) {
-    if (!config) return;
-    Class cls = WizURLProtocol.class;
-    if (![config.protocolClasses containsObject:cls]) {
-        NSArray *existing = config.protocolClasses ?: @[];
-        config.protocolClasses = [@[cls] arrayByAddingObjectsFromArray:existing];
+    if ([result respondsToSelector:@selector(data)]) {
+        id data = ((id (*)(id, SEL))objc_msgSend)(result, @selector(data));
+        if ([data isKindOfClass:NSData.class]) {
+            [parts addObject:[NSString stringWithFormat:@"data=%@", WizDataSummary(data)]];
+        } else {
+            [parts addObject:[NSString stringWithFormat:@"dataClass=%@", [data class]]];
+        }
     }
+    return [parts componentsJoinedByString:@"\n"];
 }
 
-typedef NSURLSession *(*WizSessionConfig1)(id, SEL, NSURLSessionConfiguration *);
-typedef NSURLSession *(*WizSessionConfig2)(id, SEL, NSURLSessionConfiguration *, id, NSOperationQueue *);
-static WizSessionConfig1 wizOriginalConfig1 = NULL;
-static WizSessionConfig2 wizOriginalConfig2 = NULL;
+typedef void (^WizRequestCompletion)(id result, NSError *error);
+typedef id (*WizCreateTaskIMP)(id, SEL, id, unsigned long long, id, id, id);
+static WizCreateTaskIMP wiz_orig_create_task = NULL;
 
-static NSURLSession *wizHookConfig1(id self, SEL _cmd, NSURLSessionConfiguration *config) {
-    WizInjectConfiguration(config);
-    return wizOriginalConfig1(self, _cmd, config);
+static BOOL WizIsConvertWizardRequest(id request) {
+    if (![request isKindOfClass:NSURLRequest.class]) return NO;
+    NSURL *url = ((NSURLRequest *)request).URL;
+    NSString *host = url.host.lowercaseString ?: @"";
+    NSString *path = url.path.lowercaseString ?: @"";
+    return [host containsString:@"buy.itunes.apple.com"] && [path containsString:@"convertwizard"];
 }
 
-static NSURLSession *wizHookConfig2(id self, SEL _cmd, NSURLSessionConfiguration *config, id delegate, NSOperationQueue *queue) {
-    WizInjectConfiguration(config);
-    return wizOriginalConfig2(self, _cmd, config, delegate, queue);
-}
+static id WizHookCreateTask(id self, SEL _cmd, id request, unsigned long long signpostID,
+                           id activity, id dataCreationBlock, id completionBlock) {
+    if (WizIsConvertWizardRequest(request) && completionBlock) {
+        NSURLRequest *r = (NSURLRequest *)request;
+        WizRequestCompletion original = completionBlock;
+        NSString *method = [r.HTTPMethod copy] ?: @"?";
+        NSString *urlSummary = WizSafeURLString(r.URL.absoluteString);
+        NSString *headerNames = [r.allHTTPHeaderFields.allKeys componentsJoinedByString:@","] ?: @"none";
 
-static void WizInstallSessionHooks(void) {
-    Method m1 = class_getClassMethod(NSURLSession.class, @selector(sessionWithConfiguration:));
-    if (m1) {
-        wizOriginalConfig1 = (WizSessionConfig1)method_getImplementation(m1);
-        method_setImplementation(m1, (IMP)wizHookConfig1);
+        WizRequestCompletion wrapped = ^(id result, NSError *error) {
+            @try {
+                WizLog(@"AMS completion method=%@ url=%@ headers=[%@]\nresult=%@\nerror=%@",
+                       method, urlSummary, headerNames,
+                       WizResultSummary(result),
+                       error ? WizErrorInfo(error, 0) : @"nil");
+            } @catch (NSException *e) {
+                WizLog(@"completion logging exception: %@", e.name);
+            }
+            original(result, error);
+        };
+        completionBlock = wrapped;
+        WizLog(@"hooked AMS create task method=%@ url=%@ headers=[%@]", method, urlSummary, headerNames);
     }
-    Method m2 = class_getClassMethod(NSURLSession.class, @selector(sessionWithConfiguration:delegate:delegateQueue:));
-    if (m2) {
-        wizOriginalConfig2 = (WizSessionConfig2)method_getImplementation(m2);
-        method_setImplementation(m2, (IMP)wizHookConfig2);
+
+    if (wiz_orig_create_task) {
+        return wiz_orig_create_task(self, _cmd, request, signpostID, activity, dataCreationBlock, completionBlock);
+    }
+    return nil;
+}
+
+static void WizInstallAMSFilter(void) {
+    Class cls = NSClassFromString(@"AMSURLSession");
+    if (!cls) {
+        WizLog(@"AMSURLSession class unavailable");
+        return;
+    }
+    SEL sel = NSSelectorFromString(@"createDataTaskWithRequest:signpostID:activity:dataTaskCreationCompletionHandler:requestCompletionHandler:");
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) {
+        WizLog(@"createDataTask selector unavailable");
+        return;
+    }
+    IMP previous = method_getImplementation(m);
+    if (previous != (IMP)WizHookCreateTask) {
+        wiz_orig_create_task = (WizCreateTaskIMP)previous;
+        method_setImplementation(m, (IMP)WizHookCreateTask);
+        WizLog(@"AMSURLSession completion hook installed");
     }
 }
 
 __attribute__((constructor)) static void WizMain(void) {
     @autoreleasepool {
         NSString *process = NSProcessInfo.processInfo.processName.lowercaseString;
-        if (!([process containsString:@"appstore"] ||
-              [process containsString:@"appstored"] ||
-              [process containsString:@"itunesstored"])) {
-            return;
+        if ([process containsString:@"appstore"] ||
+            [process containsString:@"appstored"] ||
+            [process containsString:@"itunesstored"]) {
+            WizInstallAMSFilter();
+            WizLog(@"wizard-error diagnostic loaded in %@", process);
         }
-        WizInstallSessionHooks();
-        WizLog(@"finance-wizard diagnostic loaded in %@", process);
     }
 }
