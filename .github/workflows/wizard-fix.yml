@@ -1,0 +1,40 @@
+name: Wizard Convert Build
+
+on:
+  push:
+    branches: [wizard-convert-fix]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build deb
+        run: ./build.sh
+
+      - name: Upload deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: appleauth-wizard-convert
+          path: out/*.deb
+          if-no-files-found: error
+
+      - name: Publish diagnostic prerelease
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="wizard-build-${GITHUB_RUN_NUMBER}"
+          DEB="$(ls out/*.deb | head -n1)"
+          gh release create "$TAG" "$DEB" \
+            --title "convertWizard diagnostic build ${GITHUB_RUN_NUMBER}" \
+            --notes "Diagnostic build for the App Store Review/convertWizard failure. Logs: /var/jb/tmp/finance-wizard.log." \
+            --prerelease \
+            --target "$GITHUB_SHA"
